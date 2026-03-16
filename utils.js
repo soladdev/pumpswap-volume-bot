@@ -47,28 +47,13 @@ const spl = __importStar(require("@solana/spl-token"));
 const constants_1 = require("./constants");
 const getTokenProgramId = (mint) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        // First check if it's a Token-2022 account
-        try {
-            const accountInfo = yield constants_1.connection.getAccountInfo(mint);
-            if (accountInfo) {
-                // Check the owner of the account
-                if (accountInfo.owner.equals(spl.TOKEN_2022_PROGRAM_ID)) {
-                    console.log(`Mint ${mint.toBase58()} is a Token-2022 token`);
-                    return spl.TOKEN_2022_PROGRAM_ID;
-                }
-            }
+        const accountInfo = yield constants_1.connection.getAccountInfo(mint);
+        if (accountInfo && accountInfo.owner.equals(spl.TOKEN_2022_PROGRAM_ID)) {
+            return spl.TOKEN_2022_PROGRAM_ID;
         }
-        catch (err) {
-            // If there's an error, default to classic SPL Token
-            console.log(`Error checking Token-2022 status: ${err.message}`);
-        }
-        // Default to classic SPL Token
-        console.log(`Mint ${mint.toBase58()} is a classic SPL token`);
         return spl.TOKEN_PROGRAM_ID;
     }
-    catch (error) {
-        console.error(`Error determining token program ID: ${error.message}`);
-        // Default to classic SPL Token
+    catch {
         return spl.TOKEN_PROGRAM_ID;
     }
 });

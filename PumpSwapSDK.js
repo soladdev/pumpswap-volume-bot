@@ -52,16 +52,14 @@ class PumpSwapSDK {
          */
         this.getBuyInstruction = (baseAmountOut, maxQuoteAmountIn, tradeParam) => __awaiter(this, void 0, void 0, function* () {
             const { baseMint, baseTokenProgram, pool, quoteMint, quoteTokenProgram, user, } = tradeParam;
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
-            console.log("quoteMint", quoteMint.toBase58());
+            const globalConfig = this.globalConfigPda;
             const userBaseTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(baseMint, user);
             const userQuoteTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(quoteMint, user);
-            console.log("userBaseTokenAccount", userBaseTokenAccount.toBase58());
             const ix = yield this.program.methods
                 .buy(baseAmountOut, maxQuoteAmountIn)
                 .accounts({
                 pool,
-                globalConfig: globalConfig,
+                globalConfig,
                 protocolFeeRecipient: this.cluster == "mainnet"
                     ? constants_1.PROTOCOL_FEE_RECIPIENT_MAINNET
                     : constants_1.PROTOCOL_FEE_RECIPIENT,
@@ -122,7 +120,6 @@ class PumpSwapSDK {
             return mappedPools;
         });
         this.getPoolsWithBaseMintQuoteWSOL = (mintAddress) => __awaiter(this, void 0, void 0, function* () {
-            console.log("programID", this.PUMP_AMM_PROGRAM_ID.toBase58());
             const response = yield this.connection.getProgramAccounts(this.PUMP_AMM_PROGRAM_ID, {
                 filters: [
                     { "dataSize": 300 },
@@ -140,8 +137,7 @@ class PumpSwapSDK {
                     }
                 ]
             });
-            console.log("response", response);
-            const mappedPools = response.map((pool) => {
+            return response.map((pool) => {
                 const data = Buffer.from(pool.account.data);
                 const poolData = this.program.coder.accounts.decode('pool', data);
                 return {
@@ -150,7 +146,6 @@ class PumpSwapSDK {
                     poolData
                 };
             });
-            return mappedPools;
         });
         this.getPriceAndLiquidity = (pool) => __awaiter(this, void 0, void 0, function* () {
             const wsolAddress = pool.poolData.poolQuoteTokenAccount;
@@ -158,7 +153,6 @@ class PumpSwapSDK {
             const wsolBalance = yield this.connection.getTokenAccountBalance(wsolAddress);
             const tokenBalance = yield this.connection.getTokenAccountBalance(tokenAddress);
             const price = wsolBalance.value.uiAmount / tokenBalance.value.uiAmount;
-            console.log("before fetching price");
             return Object.assign(Object.assign({}, pool), { price, reserves: {
                     native: wsolBalance.value.uiAmount,
                     token: tokenBalance.value.uiAmount
@@ -169,8 +163,6 @@ class PumpSwapSDK {
                 this.getPoolsWithBaseMint(mintAddress),
                 this.getPoolsWithQuoteMint(mintAddress)
             ]);
-            console.log("poolsWithBaseMint", poolsWithBaseMint);
-            //const poolsWithBaseMinQuoteWSOL = await getPoolsWithBaseMintQuoteWSOL(mintAddress)
             const pools = [...poolsWithBaseMint, ...poolsWithQuoteMint];
             const results = yield Promise.all(pools.map(this.getPriceAndLiquidity));
             const sortedByHighestLiquidity = results.sort((a, b) => b.reserves.native - a.reserves.native);
@@ -179,24 +171,28 @@ class PumpSwapSDK {
         this.calculateWithSlippageBuy = (amount, basisPoints) => {
             return amount - (amount * basisPoints) / BigInt(10000);
         };
-        this.getBuyTokenAmount = (solAmount, mint) => __awaiter(this, void 0, void 0, function* () {
-            console.log("solAmount", solAmount.toString());
-            const pool_detail = yield this.getPoolsWithPrices(mint);
-            console.log("pool_detail", pool_detail);
-            const sol_reserve = BigInt(pool_detail[0].reserves.native * web3_js_1.LAMPORTS_PER_SOL);
-            const token_reserve = BigInt(Math.floor(pool_detail[0].reserves.token * Math.pow(10, 6)));
+        this.getBuyTokenAmount = (solAmount, mint, poolInfo) => __awaiter(this, void 0, void 0, function* () {
+            let reserves;
+            if (poolInfo && poolInfo.address && poolInfo.poolData) {
+                reserves = (yield this.getPriceAndLiquidity(poolInfo)).reserves;
+            }
+            else {
+                const pool_detail = yield this.getPoolsWithPrices(mint);
+                reserves = pool_detail[0].reserves;
+            }
+            const sol_reserve = BigInt(Math.floor(reserves.native * web3_js_1.LAMPORTS_PER_SOL));
+            const token_reserve = BigInt(Math.floor(reserves.token * Math.pow(10, 6)));
             const product = sol_reserve * token_reserve;
-            let new_sol_reserve = sol_reserve + solAmount;
-            let new_token_reserve = product / new_sol_reserve + BigInt(1);
-            let amount_to_be_purchased = token_reserve - new_token_reserve;
-            return amount_to_be_purchased;
+            const new_sol_reserve = sol_reserve + solAmount;
+            const new_token_reserve = product / new_sol_reserve + BigInt(1);
+            return token_reserve - new_token_reserve;
         });
         this.getPumpSwapPool = (mint) => __awaiter(this, void 0, void 0, function* () {
             const pools = yield this.getPoolsWithBaseMintQuoteWSOL(mint);
             if (!pools || pools.length === 0) {
                 return null;
             }
-            return pools[0].address;
+            return pools[0];
         });
         this.getPrice = (mint) => __awaiter(this, void 0, void 0, function* () {
             const pools = yield this.getPoolsWithPrices(mint);
@@ -211,16 +207,18 @@ class PumpSwapSDK {
          */
         this.getSellInstruction = (baseAmountIn, minQuoteAmountOut, tradeParam) => __awaiter(this, void 0, void 0, function* () {
             const { baseMint, baseTokenProgram, pool, quoteMint, quoteTokenProgram, user, } = tradeParam;
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
+            const globalConfig = this.globalConfigPda;
             const userBaseTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(baseMint, user);
             const userQuoteTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(quoteMint, user);
             const ix = yield this.program.methods
                 .sell(baseAmountIn, minQuoteAmountOut)
                 .accounts({
                 pool,
-                globalConfig: globalConfig,
+                globalConfig,
                 program: this.program.programId,
-                protocolFeeRecipient: constants_1.PROTOCOL_FEE_RECIPIENT_MAINNET,
+                protocolFeeRecipient: this.cluster === "mainnet"
+                    ? constants_1.PROTOCOL_FEE_RECIPIENT_MAINNET
+                    : constants_1.PROTOCOL_FEE_RECIPIENT,
                 baseTokenProgram,
                 quoteTokenProgram,
                 userBaseTokenAccount,
@@ -241,13 +239,13 @@ class PumpSwapSDK {
          */
         this.getCreatePoolInstruction = (index, baseAmountIn, quoteAmountIn, createPoolParam, user) => __awaiter(this, void 0, void 0, function* () {
             const { creator, baseMint, quoteMint, baseTokenProgram, quoteTokenProgram, } = createPoolParam;
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
+            const globalConfig = this.globalConfigPda;
             const userBaseTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(baseMint, user);
             const userQuoteTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(quoteMint, user);
             const ix = yield this.program.methods
                 .createPool(index, baseAmountIn, quoteAmountIn)
                 .accounts({
-                globalConfig: globalConfig,
+                globalConfig,
                 baseMint,
                 quoteMint,
                 userBaseTokenAccount,
@@ -270,7 +268,7 @@ class PumpSwapSDK {
          */
         this.getDepositInstruction = (lpTokenAmountOut, maxBaseAmountIn, maxQuoteAmountIn, depositType) => __awaiter(this, void 0, void 0, function* () {
             const { baseMint, pool, quoteMint, user } = depositType;
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
+            const globalConfig = this.globalConfigPda;
             const [lpMint] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.LP_MINT_SEED), pool.toBuffer()], this.program.programId);
             const userBaseTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(baseMint, user);
             const userQuoteTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(quoteMint, user);
@@ -278,7 +276,7 @@ class PumpSwapSDK {
             const ix = yield this.program.methods
                 .deposit(lpTokenAmountOut, maxBaseAmountIn, maxQuoteAmountIn)
                 .accounts({
-                globalConfig: globalConfig,
+                globalConfig,
                 pool,
                 program: this.program.programId,
                 userPoolTokenAccount,
@@ -299,11 +297,11 @@ class PumpSwapSDK {
          * @returns Promise<TransactionInstruction>
          */
         this.getDisableInstruction = (disableCreatePool, disableDeposit, disableWithdraw, disableBuy, disableSell) => __awaiter(this, void 0, void 0, function* () {
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
+            const globalConfig = this.globalConfigPda;
             const ix = yield this.program.methods
                 .disable(disableCreatePool, disableDeposit, disableWithdraw, disableBuy, disableSell)
                 .accounts({
-                globalConfig: globalConfig,
+                globalConfig,
                 program: this.program.programId,
             })
                 .instruction();
@@ -330,11 +328,11 @@ class PumpSwapSDK {
          * @returns Promise<TransactionInstruction>
          */
         this.getUpdateAdminInstruction = (newAdmin) => __awaiter(this, void 0, void 0, function* () {
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
+            const globalConfig = this.globalConfigPda;
             const ix = yield this.program.methods
                 .updateAdmin()
                 .accounts({
-                globalConfig: globalConfig,
+                globalConfig,
                 program: this.program.programId,
                 newAdmin: newAdmin,
             })
@@ -349,11 +347,11 @@ class PumpSwapSDK {
          * @returns Promise<TransactionInstruction>
          */
         this.getUpdateFeeConfigInstruction = (lpFeeBasisPoints, protocolFeeBasisPoints, protocolFeeRecipients) => __awaiter(this, void 0, void 0, function* () {
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
+            const globalConfig = this.globalConfigPda;
             const ix = yield this.program.methods
                 .updateFeeConfig(lpFeeBasisPoints, protocolFeeBasisPoints, protocolFeeRecipients)
                 .accounts({
-                globalConfig: globalConfig,
+                globalConfig,
                 program: this.program.programId,
             })
                 .instruction();
@@ -378,14 +376,14 @@ class PumpSwapSDK {
             ], this.program.programId);
             const [lpMint] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.LP_MINT_SEED), pool.toBuffer()], this.program.programId);
             const [userPoolTokenAccount] = web3_js_1.PublicKey.findProgramAddressSync([creator.toBuffer(), spl_token_1.TOKEN_2022_PROGRAM_ID.toBuffer(), lpMint.toBuffer()], this.program.programId);
-            const [globalConfig] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], this.program.programId);
+            const globalConfig = this.globalConfigPda;
             const userBaseTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(baseMint, user);
             const userQuoteTokenAccount = (0, spl_token_1.getAssociatedTokenAddressSync)(quoteMint, user);
             const ix = yield this.program.methods
                 .withdraw(lpTokenAmountIn, minBaseAmountOut, minQuoteAmountOut)
                 .accounts({
                 pool,
-                globalConfig: globalConfig,
+                globalConfig,
                 userBaseTokenAccount,
                 userQuoteTokenAccount,
                 userPoolTokenAccount,
@@ -396,13 +394,12 @@ class PumpSwapSDK {
             return ix;
         });
         const wallet = new nodewallet_1.default(web3_js_1.Keypair.generate());
-        const url = cluster == "mainnet"
-            ? (0, web3_js_1.clusterApiUrl)("mainnet-beta")
-            : (0, web3_js_1.clusterApiUrl)("devnet");
         this.cluster = cluster;
         this.PUMP_AMM_PROGRAM_ID = new web3_js_1.PublicKey(pump_swap_json_1.default.address);
         this.WSOL_TOKEN_ACCOUNT = new web3_js_1.PublicKey('So11111111111111111111111111111111111111112');
         this.connection = constants_1.connection;
+        const [globalConfigPda] = web3_js_1.PublicKey.findProgramAddressSync([Buffer.from(constants_1.GLOBAL_CONFIG_SEED)], new web3_js_1.PublicKey(pump_swap_json_1.default.address));
+        this.globalConfigPda = globalConfigPda;
         const provider = new anchor_1.AnchorProvider(this.connection, wallet, {
             commitment: commitment,
         });

@@ -53,119 +53,93 @@ const bn_js_1 = require("bn.js");
 const spl_token_1 = require("@solana/spl-token");
 const spl = __importStar(require("@solana/spl-token"));
 const utils_1 = require("./utils");
-const pumpSwapBuy = (wallet, tokenMint, solAmount) => __awaiter(void 0, void 0, void 0, function* () {
+// Shared: build, send, confirm transaction (avoids duplication and redundant simulate)
+const sendAndConfirmTransaction = (wallet, instructions) => __awaiter(void 0, void 0, void 0, function* () {
+    const transaction = new web3_js_1.Transaction();
+    const updateCuIx = web3_js_1.ComputeBudgetProgram.setComputeUnitLimit({ units: 1000000 });
+    const updateCpIx = web3_js_1.ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1000000 });
+    transaction.add(updateCuIx, updateCpIx, ...instructions);
+    transaction.feePayer = wallet.publicKey;
+    const blockhash = yield constants_1.connection.getLatestBlockhash();
+    transaction.recentBlockhash = blockhash.blockhash;
+    transaction.sign(wallet);
+    const sTx = transaction.serialize();
+    const signature = yield constants_1.connection.sendRawTransaction(sTx, {
+        preflightCommitment: 'confirmed',
+        skipPreflight: false
+    });
+    yield constants_1.connection.confirmTransaction({
+        signature,
+        blockhash: blockhash.blockhash,
+        lastValidBlockHeight: blockhash.lastValidBlockHeight
+    });
+    return signature;
+});
+const pumpSwapBuy = (wallet, tokenMint, solAmount, pumpSwapInstance) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        console.log("PumpSwap Start");
-        const pumpSwap = new PumpSwapSDK_1.default(constants_1.isMainnet ? "mainnet" : "devnet", "confirmed");
-        const pool = yield pumpSwap.getPumpSwapPool(tokenMint);
-        if (!pool) {
-            console.log("Pool not found");
+        const pumpSwap = pumpSwapInstance || new PumpSwapSDK_1.default(constants_1.isMainnet ? "mainnet" : "devnet", "confirmed");
+        const poolInfo = yield pumpSwap.getPumpSwapPool(tokenMint);
+        if (!poolInfo) {
             throw new Error("Pool not found");
         }
-        // Get the token program ID for the non-WSOL token
+        const pool = poolInfo.address;
         const tokenProgramId = yield (0, utils_1.getTokenProgramId)(tokenMint);
-        console.log("TokenProgramId", tokenProgramId.toBase58());
-        // Get the token ATA with the correct program ID
         const TokenATA = yield spl.getAssociatedTokenAddress(tokenMint, wallet.publicKey, false, tokenProgramId, spl.ASSOCIATED_TOKEN_PROGRAM_ID);
-        console.log("TokenATA", TokenATA.toBase58());
-        const QuoteATA = yield spl.getAssociatedTokenAddress(spl_token_1.NATIVE_MINT, wallet.publicKey, false, tokenProgramId, spl.ASSOCIATED_TOKEN_PROGRAM_ID);
-        // Create ATA instructions with correct program IDs
+        // WSOL (quote) always uses TOKEN_PROGRAM_ID
+        const QuoteATA = yield spl.getAssociatedTokenAddress(spl_token_1.NATIVE_MINT, wallet.publicKey, false, spl_token_1.TOKEN_PROGRAM_ID, spl.ASSOCIATED_TOKEN_PROGRAM_ID);
         const createTokenBaseAta = spl.createAssociatedTokenAccountIdempotentInstruction(wallet.publicKey, TokenATA, wallet.publicKey, tokenMint, tokenProgramId, spl.ASSOCIATED_TOKEN_PROGRAM_ID);
-        const createTokenQuoteAta = spl.createAssociatedTokenAccountIdempotentInstruction(wallet.publicKey, QuoteATA, wallet.publicKey, spl_token_1.NATIVE_MINT, tokenProgramId, spl.ASSOCIATED_TOKEN_PROGRAM_ID);
-        // Transfer enough SOL to wrap as WSOL
+        const createTokenQuoteAta = spl.createAssociatedTokenAccountIdempotentInstruction(wallet.publicKey, QuoteATA, wallet.publicKey, spl_token_1.NATIVE_MINT, spl_token_1.TOKEN_PROGRAM_ID, spl.ASSOCIATED_TOKEN_PROGRAM_ID);
         const TransferLamportsWSOL = web3_js_1.SystemProgram.transfer({
             fromPubkey: wallet.publicKey,
             toPubkey: QuoteATA,
-            lamports: Math.trunc(solAmount * web3_js_1.LAMPORTS_PER_SOL + solAmount * web3_js_1.LAMPORTS_PER_SOL * 0.01),
+            lamports: Math.trunc(solAmount * web3_js_1.LAMPORTS_PER_SOL * 1.01),
         });
-        const syncNativeIx = spl.createSyncNativeInstruction(QuoteATA, spl.TOKEN_PROGRAM_ID);
-        const base_amt = yield pumpSwap.getBuyTokenAmount(BigInt(solAmount * web3_js_1.LAMPORTS_PER_SOL), tokenMint);
-        console.log("base_amt", base_amt.toString());
+        const syncNativeIx = spl.createSyncNativeInstruction(QuoteATA, spl_token_1.TOKEN_PROGRAM_ID);
+        const base_amt = yield pumpSwap.getBuyTokenAmount(BigInt(Math.trunc(solAmount * web3_js_1.LAMPORTS_PER_SOL)), tokenMint, poolInfo);
         const amount_after_slippage = pumpSwap.calculateWithSlippageBuy(base_amt, BigInt(500));
-        console.log("amount_after_slippage", amount_after_slippage.toString());
-        // Build the swap instructions differently for CPMM vs. Raydium/OpenBook
         const buyIx = yield pumpSwap.getBuyInstruction(new bn_js_1.BN(base_amt.toString()), new bn_js_1.BN(amount_after_slippage.toString()), {
             pool,
             baseMint: tokenMint,
             quoteMint: spl_token_1.NATIVE_MINT,
-            baseTokenProgram: spl_token_1.TOKEN_PROGRAM_ID,
+            baseTokenProgram: tokenProgramId,
             quoteTokenProgram: spl_token_1.TOKEN_PROGRAM_ID,
             user: wallet.publicKey,
         });
-        const transaction = new web3_js_1.Transaction();
-        const updateCpIx = web3_js_1.ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1000000 });
-        const updateCuIx = web3_js_1.ComputeBudgetProgram.setComputeUnitLimit({ units: 1000000 });
-        transaction.add(updateCuIx, updateCpIx, createTokenQuoteAta, createTokenBaseAta, TransferLamportsWSOL, syncNativeIx, buyIx);
-        transaction.feePayer = wallet.publicKey;
-        const blockhash = yield constants_1.connection.getLatestBlockhash();
-        transaction.recentBlockhash = blockhash.blockhash;
-        transaction.sign(wallet);
-        const sTx = transaction.serialize();
-        console.log(yield constants_1.connection.simulateTransaction(transaction));
-        const signature = yield constants_1.connection.sendRawTransaction(sTx, {
-            preflightCommitment: 'confirmed',
-            skipPreflight: false
-        });
-        yield constants_1.connection.confirmTransaction({
-            signature,
-            blockhash: blockhash.blockhash,
-            lastValidBlockHeight: blockhash.lastValidBlockHeight
-        });
-        console.log("PumpSwap Success", signature);
+        const signature = yield sendAndConfirmTransaction(wallet, [createTokenQuoteAta, createTokenBaseAta, TransferLamportsWSOL, syncNativeIx, buyIx]);
+        console.log("PumpSwap Buy Success", signature);
         return signature;
     }
     catch (error) {
-        console.log("Error in pumpSwap", error);
-        throw new Error("Error in pumpSwap");
+        console.error("Error in pumpSwap buy", error);
+        throw error;
     }
 });
 exports.pumpSwapBuy = pumpSwapBuy;
-const pumpSwapSell = (wallet, tokenMint, amount, tokenDecimal) => __awaiter(void 0, void 0, void 0, function* () {
+const pumpSwapSell = (wallet, tokenMint, amount, tokenDecimal, pumpSwapInstance) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        console.log("PumpSwap Start");
-        const pumpSwap = new PumpSwapSDK_1.default(constants_1.isMainnet ? "mainnet" : "devnet", "confirmed");
-        const pool = yield pumpSwap.getPumpSwapPool(tokenMint);
-        if (!pool) {
-            console.log("Pool not found");
+        const pumpSwap = pumpSwapInstance || new PumpSwapSDK_1.default(constants_1.isMainnet ? "mainnet" : "devnet", "confirmed");
+        const poolInfo = yield pumpSwap.getPumpSwapPool(tokenMint);
+        if (!poolInfo) {
             throw new Error("Pool not found");
         }
-        // Get the token program ID for the non-WSOL token
-        const tokenProgramId = yield (0, utils_1.getTokenProgramId)(tokenMint);
-        console.log("TokenProgramId", tokenProgramId.toBase58());
+        const pool = poolInfo.address;
+        const baseTokenProgram = yield (0, utils_1.getTokenProgramId)(tokenMint);
         const sellAmount = new bn_js_1.BN(amount).mul(new bn_js_1.BN(Math.pow(10, tokenDecimal)));
         const sellIx = yield pumpSwap.getSellInstruction(sellAmount, new bn_js_1.BN(0), {
             pool,
             baseMint: tokenMint,
             quoteMint: spl_token_1.NATIVE_MINT,
-            baseTokenProgram: spl.TOKEN_PROGRAM_ID,
-            quoteTokenProgram: spl.TOKEN_PROGRAM_ID,
+            baseTokenProgram,
+            quoteTokenProgram: spl_token_1.TOKEN_PROGRAM_ID,
             user: wallet.publicKey,
         });
-        const transaction = new web3_js_1.Transaction();
-        const updateCpIx = web3_js_1.ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1000000 });
-        const updateCuIx = web3_js_1.ComputeBudgetProgram.setComputeUnitLimit({ units: 1000000 });
-        transaction.add(updateCuIx, updateCpIx, sellIx);
-        transaction.feePayer = wallet.publicKey;
-        const blockhash = yield constants_1.connection.getLatestBlockhash();
-        transaction.recentBlockhash = blockhash.blockhash;
-        transaction.sign(wallet);
-        const sTx = transaction.serialize();
-        console.log(yield constants_1.connection.simulateTransaction(transaction));
-        const signature = yield constants_1.connection.sendRawTransaction(sTx, {
-            preflightCommitment: 'confirmed',
-            skipPreflight: false
-        });
-        yield constants_1.connection.confirmTransaction({
-            signature,
-            blockhash: blockhash.blockhash,
-            lastValidBlockHeight: blockhash.lastValidBlockHeight
-        });
-        console.log("PumpSwap Success", signature);
+        const signature = yield sendAndConfirmTransaction(wallet, [sellIx]);
+        console.log("PumpSwap Sell Success", signature);
         return signature;
     }
     catch (error) {
-        console.log("Error in pumpSwap", error);
-        throw new Error("Error in pumpSwap");
+        console.error("Error in pumpSwap sell", error);
+        throw error;
     }
 });
 exports.pumpSwapSell = pumpSwapSell;
